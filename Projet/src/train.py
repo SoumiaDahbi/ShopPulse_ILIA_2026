@@ -1,19 +1,20 @@
+from __future__ import annotations
+
 import argparse
 from pathlib import Path
+
 import joblib
 import pandas as pd
-from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.impute import SimpleImputer
 from sklearn.metrics import accuracy_score, classification_report, f1_score, roc_auc_score
 from sklearn.pipeline import Pipeline
 
-from Projet.src.preprocessing import build_preprocessor
+from src.preprocessing import build_preprocessing_pipeline
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Réentraînement sur tout le Train et évaluation finale unique sur Test."
+        description="Réentraînement sur le Train et évaluation finale unique sur Test."
     )
     parser.add_argument(
         "--final",
@@ -47,30 +48,9 @@ def parse_args():
     return parser.parse_args()
 
 
-def infer_column_groups(X: pd.DataFrame):
-    """Sépare les colonnes en numériques continues, catégorielles et binaires."""
-    bin_cols = []
-    cat_cols = []
-    num_cols = []
+def build_training_pipeline() -> Pipeline:
+    preprocessor = build_preprocessing_pipeline(dense_output=True)
 
-    for col in X.columns:
-        s = X[col]
-        unique_non_null = s.dropna().unique()
-        if pd.api.types.is_bool_dtype(s) or len(unique_non_null) <= 2:
-            bin_cols.append(col)
-        elif pd.api.types.is_numeric_dtype(s):
-            num_cols.append(col)
-        else:
-            cat_cols.append(col)
-
-    return num_cols, cat_cols, bin_cols
-
-
-def build_training_pipeline(X: pd.DataFrame) -> Pipeline:
-    num_cols, cat_cols, bin_cols = infer_column_groups(X)
-    preprocessor = build_preprocessor(num_cols=num_cols, cat_cols=cat_cols, bin_cols=bin_cols)
-
-    # Remplace RandomForestClassifier par le modèle final retenu par votre équipe si différent
     model = RandomForestClassifier(
         n_estimators=200,
         random_state=42,
@@ -98,12 +78,12 @@ def main():
     X_train = train_df.drop(columns=[args.target_col])
     y_train = train_df[args.target_col]
 
-    pipeline = build_training_pipeline(X_train)
+    pipeline = build_training_pipeline()
     pipeline.fit(X_train, y_train)
 
     args.model_out.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(pipeline, args.model_out)
-    print(f"Pipeline entraîné sur tout le Train et sauvegardé dans : {args.model_out}")
+    print(f"Pipeline entraîné et sauvegardé dans : {args.model_out}")
 
     if args.final:
         if not args.test_path.exists():
