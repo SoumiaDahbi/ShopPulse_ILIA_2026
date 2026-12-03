@@ -1,11 +1,9 @@
-# manipuler les donnees sos forme de dataframe 
+
 import pandas as pd
 
-# clone : creer une copie independante de modele à chaque fold 
 from sklearn.base import clone
-# startifiedkfold divise les donnees en 5 folds en conservant les memes proportions des classes 
 from sklearn.model_selection import StratifiedKFold
-# les metriques d'evaluation
+
 from sklearn.metrics import (
     precision_score,
     recall_score,
@@ -14,82 +12,196 @@ from sklearn.metrics import (
 )
 
 
-def evaluate_cv(model, X, y):
-    """
-    Évalue un modèle avec (la validation croisee) Stratified K-Fold (5 folds).
+# ==================================================
+# 1. EVALUATION PAR VALIDATION CROISEE
+# ==================================================
 
-    Paramètres :
-        model : modèle de classification à évaluer
-        X     : variables explicatives
-        y     : variable cible
+def evaluate_cv(model, X, y, n_splits=5):
 
-    Retour :
-        DataFrame contenant les résultats de chaque fold
-    """
-
-    # 1. Créer la stratégie de validation croisée (train_final)
     skf = StratifiedKFold(
-        # 5 folds = 4 pour l'entrainement et 1 pour l'evaluation
-        n_splits=5,
-        # Mélanger les données avant la division pour éviter de dépendre
-        # de leur ordre initial        
+        n_splits=n_splits,
         shuffle=True,
         random_state=42
     )
 
-    # 2. Stocker les résultats de chaque iteration  dans une liste
     results = []
 
-    # 3. Parcourir les 5 folds
-    # skf.split(x,y) divise les donnees en 5 folds 
-    # et retourne les indices d'entrainement train_idx 
-    # et de validation val_idx 
-    # enumerate permet de numeroter les iterations a partir de 1 
-    for fold, (train_idx, val_idx) in enumerate(skf.split(X, y), start=1):
+    for fold, (train_idx, val_idx) in enumerate(
+        skf.split(X, y), start=1
+    ):
 
-        # Séparer les données d'entraînement et de validation
-        # recuperer les donnees avec les indices 
+        # Séparation des données du fold
         if hasattr(X, "iloc"):
-            # si X est un DataFrame, on utilise .iloc pour accéder aux lignes par index
-            X_train, X_val = X.iloc[train_idx], X.iloc[val_idx]
+            X_train_fold = X.iloc[train_idx]
+            X_valid_fold = X.iloc[val_idx]
         else:
-            # si X est un tableau numpy, on utilise l'indexation directe
-            X_train, X_val = X[train_idx], X[val_idx]
+            X_train_fold = X[train_idx]
+            X_valid_fold = X[val_idx]
 
         if hasattr(y, "iloc"):
-            y_train, y_val = y.iloc[train_idx], y.iloc[val_idx]
+            y_train_fold = y.iloc[train_idx]
+            y_valid_fold = y.iloc[val_idx]
         else:
-            y_train, y_val = y[train_idx], y[val_idx]
+            y_train_fold = y[train_idx]
+            y_valid_fold = y[val_idx]
 
-        # 4. Créer une copie du modèle pour chaque fold doit commencer avec un modele neuf 
+        # Nouveau pipeline pour ce fold
         model_fold = clone(model)
 
-        # 5. Entraîner le modèle
-        model_fold.fit(X_train, y_train)
+        # Entraînement uniquement sur les données d'entraînement du fold
+        model_fold.fit(X_train_fold, y_train_fold)
 
-        # 6. Prédire les classes
-        y_pred = model_fold.predict(X_val)
-
-        # 7. Obtenir les scores pour calculer Average Precision
-        # predict_proba retourne les probabilites de chaque classe
-        # si le modele possede predict_proba()
+        # --------------------------------------------------
+        # Scores sur TRAIN et VALIDATION du fold
+        # --------------------------------------------------
         if hasattr(model_fold, "predict_proba"):
-            y_scores = model_fold.predict_proba(X_val)[:, 1]
-            # [:, 1] ( toutes les lignes et le colonne 1) pour prendre
-            #  la probabilite de la classe positive (1) pour le calcul de l'AP
-        else:
-            # decision_function retourne les scores de decision pour 
-            # chaque classe qui permet de classer les observations 
-            y_scores = model_fold.decision_function(X_val)
+            positive_index = list(model_fold.classes_).index(1)
 
-        # 8. Calculer les métriques
+            train_scores = model_fold.predict_proba(
+                X_train_fold
+            )[:, positive_index]
+
+            valid_scores = model_fold.predict_proba(
+                X_valid_fold
+            )[:, positive_index]
+
+        elif hasattr(model_fold, "decision_function"):
+            train_scores = model_fold.decision_function(X_train_fold)
+            valid_scores = model_fold.decision_function(X_valid_fold)
+
+        else:
+            raise ValueError(
+                "Le modèle doit fournir predict_proba "
+                "ou decision_function"
+            )
+
+        # Prédictions de classes uniquement sur validation
+        y_pred_valid = model_fold.predict(X_valid_fold)
+
         results.append({
             "Fold": fold,
-            "Precision": precision_score(y_val, y_pred, zero_division=0),
-            "Recall": recall_score(y_val, y_pred, zero_division=0),
-            "F1": f1_score(y_val, y_pred, zero_division=0),
-            "AP": average_precision_score(y_val, y_scores)
+
+            # Diagnostic : performance sur les données vues pendant fit
+            "AP_train": average_precision_score(
+                y_train_fold, train_scores
+            ),
+
+            # Performance CV utilisée pour la sélection
+            "AP_valid": average_precision_score(
+                y_valid_fold, valid_scores
+            ),
+
+            "Precision": precision_score(
+                y_valid_fold, y_pred_valid, zero_division=0
+            ),
+            "Recall": recall_score(
+                y_valid_fold, y_pred_valid, zero_division=0
+            ),
+            "F1": f1_score(
+                y_valid_fold, y_pred_valid, zero_division=0
+            )
         })
 
-    # 9. Retourner les résultats
     return pd.DataFrame(results)
+
+
+# ==================================================
+# 2. COMPARAISON DE PLUSIEURS MODELES
+# ==================================================
+
+def compare_models(models, X, y, n_splits=5):
+
+    all_results = []
+    summary = []
+
+    for name, model in models.items():
+
+        print(f"\nEvaluation du modèle : {name}")
+
+        scores = evaluate_cv(
+            model,
+            X,
+            y,
+            n_splits=n_splits
+        )
+
+        scores.insert(0, "Model", name)
+        all_results.append(scores)
+
+        ap_train_mean = scores["AP_train"].mean()
+        ap_valid_mean = scores["AP_valid"].mean()
+
+        summary.append({
+            "Model": name,
+            "AP_train_mean": ap_train_mean,
+            "AP_train_std": scores["AP_train"].std(),
+            "AP_valid_mean": ap_valid_mean,
+            "AP_valid_std": scores["AP_valid"].std(),
+            "AP_gap": ap_train_mean - ap_valid_mean,
+            "Precision_mean": scores["Precision"].mean(),
+            "Recall_mean": scores["Recall"].mean(),
+            "F1_mean": scores["F1"].mean()
+        })
+
+    results_detail = pd.concat(
+        all_results,
+        ignore_index=True
+    )
+
+    results_summary = pd.DataFrame(summary)
+
+    # AP_valid_mean est la métrique de sélection.
+    # AP_gap sert au diagnostic du surapprentissage.
+    results_summary = results_summary.sort_values(
+        by="AP_valid_mean",
+        ascending=False
+    ).reset_index(drop=True)
+
+    return results_detail, results_summary
+
+
+def train_final_model(model, X, y):
+    """
+    Entraîner le modèle retenu sur toutes les données.
+    """
+    final_model = clone(model)
+    final_model.fit(X, y)
+
+    return final_model
+
+# ==================================================
+# 4. PREDICTION SUR LES DONNEES TEST
+# ==================================================
+
+def predict_test(model, X_test):
+
+    if not hasattr(model, "predict_proba"):
+        raise ValueError(
+            "Le modèle doit posséder predict_proba()."
+        )
+
+    positive_index = list(model.classes_).index(1)
+
+    probabilities = model.predict_proba(X_test)[
+        :, positive_index
+    ]
+
+    return probabilities
+
+
+# ==================================================
+# 5. GENERATION DU FICHIER SUBMISSION
+# ==================================================
+
+def create_submission(model, X_test, test_ids, output_path):
+
+    probabilities = predict_test(model, X_test)
+
+    submission = pd.DataFrame({
+        "SessionId": test_ids,
+        "Purchased_Probability": probabilities
+    })
+
+    submission.to_csv(output_path, index=False)
+
+    return submission
